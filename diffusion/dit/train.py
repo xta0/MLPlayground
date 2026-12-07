@@ -149,10 +149,7 @@ def train(configs, run_name):
 def main():
     with open("dit/config.json", "r") as f:
         configs = json.load(f)
-
-
-    run_name = f"dit-{datetime.now():%Y%m%d-%H%M%S-%f}"
-    train(configs, run_name=run_name)
+    train(configs, run_name="checkpoints")
 
 
 if __name__ == "__main__":
