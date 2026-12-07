@@ -1,0 +1,22 @@
+[project]
+name = "dit"
+version = "0.1.0"
+description = "Pixel-space DiT trained with DDPM on CelebA at 64x64"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "tensorboard>=2.22.0",
+    "torch",
+    "torchvision",
+    "tqdm>=4.70.1",
+]
+
+[project.scripts]
+dit = "dit:main"
+
+[build-system]
+requires = ["uv_build>=0.12.13,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""
