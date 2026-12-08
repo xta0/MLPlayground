@@ -16,8 +16,9 @@ def parse_args():
     )
     parser.add_argument(
         "--checkpoint",
-        default="models/checkpoints/ckpt.pt",
+        default="models/dit-full-ema/ckpt.pt",
     )
+    parser.add_argument("--weights", choices=("auto", "raw", "ema"), default="auto")
     parser.add_argument("--dataset-path", default="data")
     parser.add_argument(
         "--split",
@@ -27,7 +28,7 @@ def parse_args():
     )
     parser.add_argument(
         "--output",
-        default="results/checkpoints/real-vs-generated.png",
+        help="Defaults to a grid named for the checkpoint and weights in results/<run>/.",
     )
     parser.add_argument("--num-samples", type=int, default=16)
     parser.add_argument("--columns", type=int, default=4)
@@ -69,18 +70,15 @@ def load_real_images(dataset_path, split, image_size, num_samples, seed):
     return torch.stack([dataset[index.item()][0] for index in indices])
 
 
-def load_model(checkpoint_path, device, model_config):
-    checkpoint = torch.load(checkpoint_path, map_location="cpu")
-
-    # Prefer the smoothed EMA weights. Fall back to the training weights so
-    # this utility also works with checkpoints created before EMA support.
-    weights_key = "ema_model" if "ema_model" in checkpoint else "model"
-
+def load_model(checkpoint, device, model_config, weights):
+    if weights == "ema" and "ema_model" not in checkpoint:
+        raise ValueError("This checkpoint contains only raw training weights.")
+    weights_key = "ema_model" if weights != "raw" and "ema_model" in checkpoint else "model"
     model = DiT(model_config)
     model.load_state_dict(checkpoint[weights_key])
     model = model.to(device).eval()
     model.requires_grad_(False)
-    return model, checkpoint, weights_key
+    return model, weights_key
 
 
 def tensor_grid_to_image(images, columns):
@@ -125,12 +123,12 @@ def main():
         raise ValueError("columns must be positive")
 
     checkpoint_path = Path(args.checkpoint)
-    output_path = Path(args.output)
     if not checkpoint_path.is_file():
         raise FileNotFoundError(f"Checkpoint not found: {checkpoint_path}")
 
     config_path = Path(__file__).parent / "dit" / "config.json"
-    config = json.loads(config_path.read_text())
+    checkpoint = torch.load(checkpoint_path, map_location="cpu")
+    config = checkpoint.get("config") or json.loads(config_path.read_text())
     image_size = config["model"]["image_size"]
     if args.image_size is not None and args.image_size != image_size:
         raise ValueError(f"This DiT expects --image-size {image_size}")
@@ -144,7 +142,7 @@ def main():
     )
 
     device = torch.device(args.device)
-    model, checkpoint, weights_key = load_model(checkpoint_path, device, config["model"])
+    model, weights_key = load_model(checkpoint, device, config["model"], args.weights)
     schedule = config["diffusion"]
     diffusion = Diffusion(
         img_size=image_size,
@@ -154,14 +152,15 @@ def main():
         device=device,
     )
 
-    torch.manual_seed(args.seed)
-    generated_images, _ = diffusion.sample(model, args.num_samples)
+    generated_images, _ = diffusion.sample(model, args.num_samples, seed=args.seed)
     generated_images = generated_images.float().div(255)
 
     real_grid = tensor_grid_to_image(real_images, args.columns)
     generated_grid = tensor_grid_to_image(generated_images, args.columns)
     comparison = combine_grids(real_grid, generated_grid, args.split, weights_key)
 
+    output_path = (Path(args.output) if args.output else Path("results") / checkpoint_path.parent.name
+                   / f"{checkpoint_path.stem}-{weights_key}-real-vs-generated.png")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     comparison.save(output_path)
     print(f"Loaded {weights_key} weights from epoch {checkpoint['epoch']}")

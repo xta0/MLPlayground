@@ -1,17 +1,21 @@
-"""Inspect a CelebA batch before building the DiT training loop."""
+"""Train a pixel-space DiT on CelebA with the DDPM noise objective."""
 
 
+import argparse
+import copy
 import json
 import os
+import shutil
 import logging
 import torch
 import torch.nn as nn
 import torch.optim as optim
 from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
-from datetime import  datetime
+from pathlib import Path
 
 from dit.data import prepare_data
+from dit.ema import EMA
 from dit.model import DiT
 from dit.diffusion import Diffusion
 from dit.utils import save_images
@@ -22,7 +26,37 @@ def setup_logging(run_name):
     os.makedirs(os.path.join("models", run_name), exist_ok=True)
     os.makedirs(os.path.join("results", run_name), exist_ok=True)
 
-def train(configs, run_name):
+def save_milestone(completed_epoch, global_step, latest, run_name, training_config, diffusion, model, ema_model, recover=False):
+    if completed_epoch % training_config.get("sample_every", 1) == 0:
+        checkpoint_dir = latest.parent
+        temporary = latest.with_suffix(".tmp")
+        milestone = checkpoint_dir / f"step-{global_step}.pt"
+        # Keep this epoch's checkpoint when the next epoch replaces latest.
+        if not recover or not milestone.exists():
+            shutil.copyfile(latest, temporary)
+            temporary.replace(milestone)
+        for label, denoiser in (("raw", model), ("ema", ema_model)):
+            path = Path("results") / run_name / f"step-{global_step}-{label}.png"
+            if recover and path.exists():
+                continue
+            images, _ = diffusion.sample(
+                denoiser,
+                training_config["sample_count"],
+                seed=training_config["sample_seed"],
+            )
+            pending = path.with_suffix(".tmp.png")
+            save_images(images, pending, nrow=4)
+            pending.replace(path)
+
+
+def train(configs, run_name, resume=False):
+    latest = Path("models") / run_name / "ckpt.pt"
+    checkpoint = None
+    if resume:
+        if not latest.is_file():
+            raise FileNotFoundError(f"No completed epoch checkpoint at {latest}")
+        checkpoint = torch.load(latest, map_location="cpu")
+        configs = checkpoint["config"]
     print("Training with the following configuration:")
     print(json.dumps(configs, indent=4))
     
@@ -31,7 +65,10 @@ def train(configs, run_name):
     diffusion_config = configs["diffusion"]
 
     setup_logging(run_name)
-    device = training_config.get("device", "cuda" if torch.cuda.is_available() else "cpu")
+    default_device = "cuda" if torch.cuda.is_available() else (
+        "mps" if torch.backends.mps.is_available() else "cpu"
+    )
+    device = training_config.get("device", default_device)
     logging.info(f"Using device: {device}")
 
     image_size = model_config["image_size"]
@@ -49,6 +86,8 @@ def train(configs, run_name):
         )
 
     model = DiT(model_config).to(device)
+    ema_model = copy.deepcopy(model).eval().requires_grad_(False)
+    ema = EMA(training_config["ema_decay"], training_config["ema_warmup_steps"])
     optimizer = optim.AdamW(model.parameters(), lr=training_config.get("lr", 1e-4))
     mse = nn.MSELoss()
     diffusion = Diffusion(
@@ -59,33 +98,40 @@ def train(configs, run_name):
         device=device,
     )
 
-    logger = SummaryWriter(log_dir=os.path.join("runs", run_name))
     batches_per_epoch = len(train_loader)
+    total_epochs = training_config["epochs"]
+    start_epoch = global_step = 0
+    if resume:
+        model.load_state_dict(checkpoint["model"])
+        ema_model.load_state_dict(checkpoint["ema_model"])
+        optimizer.load_state_dict(checkpoint["optimizer"])
+        ema.step = checkpoint["ema_step"]
+        start_epoch = checkpoint["epoch"]
+        global_step = checkpoint["global_step"]
+        del checkpoint
+        print(f"Restored {latest} at epoch {start_epoch}, step {global_step}.")
+        save_milestone(start_epoch, global_step, latest, run_name, training_config,
+                       diffusion, model, ema_model, recover=True)
+        if start_epoch >= total_epochs:
+            print(f"Training already completed all {total_epochs} epochs.")
+            return
 
-    start_epoch = 0
-    global_step = 0
-    epocs = training_config.get("epochs", 1)
-
-    if start_epoch >= epocs:
-        raise ValueError(
-            f"Checkpoint has completed {start_epoch} epochs, but --epochs is "
-            f"{epocs}. Set --epochs higher than {start_epoch}."
-        )
-
+    logger = SummaryWriter(log_dir=os.path.join("runs", run_name),
+                           purge_step=global_step if resume else None)
     logging.info(
         f"Training on {len(train_loader.dataset)} images for "
-        f"epochs {start_epoch + 1}-{epocs} with "
+        f"epochs {start_epoch + 1}-{total_epochs} with "
         f"{batches_per_epoch} batches per epoch."
     )
 
     try:
-        for epoch in range(start_epoch, epocs):
+        for epoch in range(start_epoch, total_epochs):
             model.train()
             logging.info(f"Starting epoch {epoch + 1}...")
 
             pbar = tqdm(
                 train_loader,
-                desc=f"Epoch {epoch + 1}/{epocs}",
+                desc=f"Epoch {epoch + 1}/{total_epochs}",
             )
 
             for batch_index, (images, _) in enumerate(pbar):
@@ -107,6 +153,7 @@ def train(configs, run_name):
                 loss = mse(predicted_noise, noise)
                 loss.backward()
                 optimizer.step()
+                ema.update(ema_model, model)
                 loss_value = loss.item()
                 pbar.set_postfix(loss=f"{loss_value:.4f}")
                 logger.add_scalar("Loss/train", loss_value, global_step)
@@ -117,39 +164,31 @@ def train(configs, run_name):
             checkpoint = {
                 "epoch": epoch + 1,
                 "model": model.state_dict(),
+                "ema_model": ema_model.state_dict(),
+                "ema_step": ema.step,
+                "config": configs,
                 "optimizer": optimizer.state_dict(),
                 "loss": loss_value,
                 "global_step": global_step,
             }
-            torch.save(
-                checkpoint,
-                os.path.join("models", run_name, "ckpt.pt"),
-            )
+            temporary = latest.with_suffix(".tmp")
+            torch.save(checkpoint, temporary)
+            temporary.replace(latest)
 
-            if (epoch + 1) % training_config.get("sample_every", 1) == 0:
-                sampled_images, _ = diffusion.sample(
-                    # Sampling from averaged weights is generally more stable
-                    # than sampling from the latest, noisier training weights.
-                    model,
-                    num_samples=training_config.get("sample_count", 4),
-                )
-                save_images(
-                    sampled_images,
-                    os.path.join(
-                        "results",
-                        run_name,
-                        f"{epoch + 1}.jpg",
-                    ),
-                )
+            save_milestone(epoch + 1, global_step, latest, run_name, training_config, diffusion, model, ema_model)
     finally:
         logger.close()
 
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--resume", action="store_true",
+                        help="Continue from the most recent completed epoch in models/dit-full-ema.")
+    args = parser.parse_args()
     with open("dit/config.json", "r") as f:
         configs = json.load(f)
-    train(configs, run_name="checkpoints")
+    train(configs, run_name="dit-full-ema", resume=args.resume)
 
 
 if __name__ == "__main__":

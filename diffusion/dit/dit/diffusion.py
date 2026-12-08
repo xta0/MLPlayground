@@ -59,6 +59,8 @@ class Diffusion:
         num_samples,
         save_intermediate=False,
         save_rate=20,
+        *,
+        seed=None,
     ):
         if num_samples <= 0:
             raise ValueError("num_samples must be positive")
@@ -70,11 +72,19 @@ class Diffusion:
         was_training = model.training
         model.eval()
 
-        with torch.no_grad():
-            # x_T ~ N(0, 1), sample initial noise
-            x = torch.randn(num_samples, 3, self.img_size, self.img_size).to(
-                self.device
+        # Match the reference sampler's CPU initial draw and on-device step noise.
+        # Private generators keep comparison grids independent of training RNG.
+        initial_rng = step_rng = None
+        if seed is not None:
+            initial_rng = torch.Generator().manual_seed(seed)
+            step_rng = initial_rng if torch.device(self.device).type == "cpu" else (
+                torch.Generator(device=self.device).manual_seed(seed)
             )
+
+        with torch.no_grad():
+            x = torch.randn(
+                num_samples, 3, self.img_size, self.img_size, generator=initial_rng
+            ).to(self.device)
 
             # Intermediate states are useful for visualizing denoising, but
             # copying them to CPU every few steps is unnecessary during normal
@@ -94,7 +104,8 @@ class Diffusion:
                 predicted_noise = model(x, t)
 
                 # sample a random noise to inject back into the image, except for the last step
-                z = torch.randn_like(x) if i > 1 else torch.zeros_like(x)
+                z = (torch.randn(x.shape, device=x.device, dtype=x.dtype, generator=step_rng)
+                     if i > 1 else torch.zeros_like(x))
 
                 x = self.denoise_and_add_noise(x, t, predicted_noise, z)
 

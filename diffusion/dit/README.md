@@ -17,27 +17,27 @@ dataset from the sibling DDPM project, pass `--data-root ../ddpm/data`.
 
 ## Which architecture are we tracing?
 
-The worked example uses the proposed **64×64 RGB baseline**, with 4×4 patches, width 256, eight blocks, and four attention heads. The checkout currently implements the CelebA loader and patch projection. The transformer stack, output head, training loop, and DiT sampling entry point are planned. The sibling DDPM project supplies the reference diffusion equations and sampling loop.
+The denoiser takes 64×64 RGB images and projects 4×4 patches into 256 tokens. Eight transformer blocks operate at width 256 with four attention heads. The timestep conditions every block. [Configuration](dit/config.json) · [Model](dit/model.py)
 
-| Quantity | Current model config | Proposed baseline used below |
-|---|---:|---:|
-| Image side | 32 | 64 |
-| Patch side | 4 | 4 |
-| Patch grid / tokens | 8×8 / 64 | 16×16 / 256 |
-| Hidden width / heads / width per head | 48 / 4 / 12 | 256 / 4 / 64 |
-| Blocks / MLP inner width | 4 / 192 | 8 / 1024 |
-| Predicted RGB values per patch | 48 | 48 |
+### Train and compare samples
 
-The loader already defaults to 64×64. The current patch convolution can accept that resolution, but its config-derived patch count is 64. A position table built from that count would disagree with the 256 tokens actually emitted. Use one image-size setting for preprocessing, positions, and unpatchifying. The current config's ten-class field comes from the classifier design. The unconditional DiT uses the diffusion timestep as its sole condition. [Current configuration](dit/config.json) · [Patch projection](dit/model.py) · [Data pipeline](dit/data.py)
-
-### Commands available today
+From the directory containing `pyproject.toml`, run
 
 ```sh
-uv run python -m dit.data    # Download or reuse CelebA
-uv run python -m dit.train   # Inspect one training batch and the split sizes
+uv run python -m dit.data
+uv run python -m train
 ```
 
-The second command currently ends after printing batch statistics. [Current entry point](dit/train.py)
+To pause, press Ctrl+C. To continue, run `uv run python -m train --resume` from the same directory. The trainer restores the latest completed epoch from `models/dit-full-ema/ckpt.pt` and repeats any partial epoch. If you interrupt the first epoch, wait for a completed epoch checkpoint on the next run before using resume.
+
+The full CelebA training split gives 2,543 complete batches per epoch at batch size 64. The trainer runs AdamW at 0.0001 for 40 epochs. After every optimizer update, it copies the raw weights during the first 2,000 steps and then averages with EMA decay 0.9999. [Trainer](train.py)
+
+Every epoch writes `models/dit-full-ema/ckpt.pt`. Epochs 20 and 40 also retain `step-50860.pt` and `step-101720.pt` in that directory. Each milestone produces a raw and an EMA grid of 16 images from seed 2026 in `results/dit-full-ema/`. For a grid with real test faces above the generated samples, run
+
+```sh
+uv run python -m compare_samples --checkpoint models/dit-full-ema/step-50860.pt --weights raw --split test
+uv run python -m compare_samples --checkpoint models/dit-full-ema/step-50860.pt --weights ema --split test
+```
 
 ## Generation at a glance
 
