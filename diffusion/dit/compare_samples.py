@@ -16,7 +16,7 @@ def parse_args():
     )
     parser.add_argument(
         "--checkpoint",
-        default="models/dit-full-ema/ckpt.pt",
+        default="models/dit-384-full-ema/ckpt.pt",
     )
     parser.add_argument("--weights", choices=("auto", "raw", "ema"), default="auto")
     parser.add_argument("--dataset-path", default="data")
@@ -128,7 +128,11 @@ def main():
 
     config_path = Path(__file__).parent / "dit" / "config.json"
     checkpoint = torch.load(checkpoint_path, map_location="cpu")
-    config = checkpoint.get("config") or json.loads(config_path.read_text())
+    config = checkpoint.get("config")
+    if config is None:
+        # The original 256-wide, four-head checkpoints predate embedded configs.
+        config = json.loads(config_path.read_text())
+        config["model"].update(hidden_size=256, num_heads=4)
     image_size = config["model"]["image_size"]
     if args.image_size is not None and args.image_size != image_size:
         raise ValueError(f"This DiT expects --image-size {image_size}")

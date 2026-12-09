@@ -17,7 +17,7 @@ dataset from the sibling DDPM project, pass `--data-root ../ddpm/data`.
 
 ## Which architecture are we tracing?
 
-The denoiser takes 64×64 RGB images and projects 4×4 patches into 256 tokens. Eight transformer blocks operate at width 256 with four attention heads. The timestep conditions every block. [Configuration](dit/config.json) · [Model](dit/model.py)
+The denoiser takes 64×64 RGB images and projects 4×4 patches into 256 tokens. Eight transformer blocks operate at width 384 with six attention heads. The timestep conditions every block. [Configuration](dit/config.json) · [Model](dit/model.py)
 
 ### Train and compare samples
 
@@ -28,15 +28,15 @@ uv run python -m dit.data
 uv run python -m train
 ```
 
-To pause, press Ctrl+C. To continue, run `uv run python -m train --resume` from the same directory. The trainer restores the latest completed epoch from `models/dit-full-ema/ckpt.pt` and repeats any partial epoch. If you interrupt the first epoch, wait for a completed epoch checkpoint on the next run before using resume.
+To pause, press Ctrl+C. To continue, run `uv run python -m train --resume` from the same directory. The trainer restores the latest completed epoch from `models/dit-384-full-ema/ckpt.pt` and repeats any partial epoch. If you interrupt the first epoch, wait for a completed epoch checkpoint on the next run before using resume.
 
 The full CelebA training split gives 2,543 complete batches per epoch at batch size 64. The trainer runs AdamW at 0.0001 for 40 epochs. After every optimizer update, it copies the raw weights during the first 2,000 steps and then averages with EMA decay 0.9999. [Trainer](train.py)
 
-Every epoch writes `models/dit-full-ema/ckpt.pt`. Epochs 20 and 40 also retain `step-50860.pt` and `step-101720.pt` in that directory. Each milestone produces a raw and an EMA grid of 16 images from seed 2026 in `results/dit-full-ema/`. For a grid with real test faces above the generated samples, run
+Every epoch writes `models/dit-384-full-ema/ckpt.pt`. Epochs 20 and 40 also retain `step-50860.pt` and `step-101720.pt` in that directory. Each milestone produces a raw and an EMA grid of 16 images from seed 2026 in `results/dit-384-full-ema/`. For a grid with real test faces above the generated samples, run
 
 ```sh
-uv run python -m compare_samples --checkpoint models/dit-full-ema/step-50860.pt --weights raw --split test
-uv run python -m compare_samples --checkpoint models/dit-full-ema/step-50860.pt --weights ema --split test
+uv run python -m compare_samples --checkpoint models/dit-384-full-ema/step-50860.pt --weights raw --split test
+uv run python -m compare_samples --checkpoint models/dit-384-full-ema/step-50860.pt --weights ema --split test
 ```
 
 ## Generation at a glance
@@ -61,7 +61,7 @@ Current noisy RGB image x_t                       Current integer timestep t [1]
     │                                                         │
     ▼                                                         ▼
 4×4 patch projection + 2D positions                 Sinusoidal features + MLP
-[1, 256 patches, 256 features]                      c [1, 256 features]
+[1, 256 patches, 384 features]                      c [1, 384 features]
     │                                                         │
     └──► DiT block 1  ◄───────────────────────────────────────┤
               ↓                                               │
@@ -71,7 +71,7 @@ Current noisy RGB image x_t                       Current integer timestep t [1]
               ↓                                               │
          Final adaptive normalization ◄───────────────────────┘
               ↓
-         Linear(256 → 48) → unpatchify → predicted noise [1, 3, 64, 64]
+         Linear(384 → 48) → unpatchify → predicted noise [1, 3, 64, 64]
               ↓
          DDPM updates x_t → x_(t-1) → feed the new image into the next step
               ↓
@@ -86,31 +86,31 @@ A training image starts as an aligned CelebA portrait. The loader center-crops t
 
 ```text
 [B, 3, 64, 64]       current image
-  Conv2d(3 → 256, kernel_size=4, stride=4)
-[B, 256, 16, 16]     256 learned features at each grid position
+  Conv2d(3 → 384, kernel_size=4, stride=4)
+[B, 384, 16, 16]     384 learned features at each grid position
   flatten spatial axes, then transpose
-[B, 256, 256]        [batch, patch index, feature index]
-  add fixed 2D sine/cosine positions [1, 256, 256]
-[B, 256, 256]        input to block 1
+[B, 256, 384]        [batch, patch index, feature index]
+  add learned patch positions [1, 256, 384]
+[B, 256, 384]        input to block 1
 ```
 
-Each patch starts with 4×4×3 = 48 RGB measurements. The same learned projection encodes all 256 patches. In row-major order, token 0 comes from the top-left patch, token 1 from its right neighbor, and token 16 from the patch directly below it. The two 256s in the token tensor are independent choices: changing the patch size changes the sequence length, and changing model width changes the feature count. [Implemented patch embedding](dit/model.py) · [Meta's spatial embeddings](https://github.com/facebookresearch/DiT/blob/main/models.py#L243-L267)
+Each patch starts with 4×4×3 = 48 RGB measurements. The same learned projection encodes all 256 patches. In row-major order, token 0 comes from the top-left patch, token 1 from its right neighbor, and token 16 from the patch directly below it. Changing the patch size changes the sequence length, and changing model width changes the feature count. [Implemented patch embedding](dit/model.py) · [Meta's spatial embeddings](https://github.com/facebookresearch/DiT/blob/main/models.py#L243-L267)
 
 ## 2. Time determines how the blocks process the image
 
 For a batch of two faces during training, the model might receive timestep indices [734, 82]. Each index describes the noise level of its own image. During sampling, all faces in a batch normally take the same current step.
 
 ```text
-t [B] → sinusoidal encoding [B, 256]
-      → Linear(256 → 256) → SiLU → Linear(256 → 256)
-      → c [B, 256]
+t [B] → sinusoidal encoding [B, 384]
+      → Linear(384 → 384) → SiLU → Linear(384 → 384)
+      → c [B, 384]
 ```
 
 Compute c once per model call. Each of the eight blocks has its own learned projection from that common vector to six modulation vectors. This lets different layers respond differently to the same noise level. Spatial positions tell the network **where** a patch is; the timestep describes **how noisy** the image is. [Reference timestep embedder](https://github.com/facebookresearch/DiT/blob/main/models.py#L21-L56)
 
 ## 3. Inside one DiT block
 
-The input x has shape [B, 256 patches, 256 features]. A SiLU followed by Linear(256 → 1536) maps c to six feature vectors. Each becomes [B, 1, 256] for broadcasting across patches. The first three control the attention branch, the other three control the feed-forward branch.
+The input x has shape [B, 256 patches, 384 features]. A SiLU followed by Linear(384 → 2304) maps c to six feature vectors. Each becomes [B, 1, 384] for broadcasting across patches. The first three control the attention branch, the other three control the feed-forward branch.
 
 ```text
 h = LayerNorm(x) × (1 + scale_attn) + shift_attn
@@ -120,18 +120,18 @@ h = LayerNorm(x) × (1 + scale_mlp) + shift_mlp
 x = x + gate_mlp × MLP(h)
 ```
 
-**Attention mixes patches.** Each head derives queries, keys, and values from the modulated image features. With four standard attention heads, each has 64 features. Every image patch can read every image patch, including itself.
+**Attention mixes patches.** Each head derives queries, keys, and values from the modulated image features. With six standard attention heads, each has 64 features. Every image patch can read every image patch, including itself.
 
 | One attention head calculation, shown for all heads | Shape |
 |---|---|
-| Q, K, V after projection and head split, each | [B, 4, 256, 64] |
-| Q × Kᵀ divided by √64 | [B, 4, 256, 256] |
-| Softmax across keys, then weighted sum of V | [B, 4, 256, 64] |
-| Merge heads, then output projection | [B, 256, 256] |
+| Q, K, V after projection and head split, each | [B, 6, 256, 64] |
+| Q × Kᵀ divided by √64 | [B, 6, 256, 256] |
+| Softmax across keys, then weighted sum of V | [B, 6, 256, 64] |
+| Merge heads, then output projection | [B, 256, 384] |
 
 The score shape describes the mathematical operation. An optimized attention kernel can compute the result without storing the entire score tensor. Image features change after every DDPM update, so the model computes fresh image Q, K, and V on each call.
 
-**The MLP mixes features within each patch.** Its path is Linear(256 → 1024), GELU, then Linear(1024 → 256). Its weights are shared across patches. Both residual additions preserve shape, so the eighth block still returns [B, 256, 256].
+**The MLP mixes features within each patch.** Its path is Linear(384 → 1536), GELU, then Linear(1536 → 384). Its weights are shared across patches. Both residual additions preserve shape, so the eighth block still returns [B, 256, 384].
 
 **Zero initialization controls the starting behavior.** The final linear projection that generates each block's modulation vectors starts at zero. Consequently each new block initially passes its input through exactly. The final noise projection is also zero-initialized, so the whole model initially predicts zero noise. The output head learns first; gradients can then reach the earlier stack. [Reference block](https://github.com/facebookresearch/DiT/blob/main/models.py#L87-L107) · [Initialization](https://github.com/facebookresearch/DiT/blob/main/models.py#L161-L191)
 
@@ -140,8 +140,8 @@ The score shape describes the mathematical operation. An optimized attention ker
 The final head uses c to predict a shift and scale for one last LayerNorm. A learned linear projection then predicts 48 signed numbers per patch. These are noise estimates for 16 RGB pixel locations.
 
 ```text
-[B, 256 tokens, 256 features]
-  time-modulated LayerNorm → Linear(256 → 48)
+[B, 256 tokens, 384 features]
+  time-modulated LayerNorm → Linear(384 → 48)
 [B, 256 tokens, 48 predictions]
   reshape into [batch, grid_row, grid_col, patch_row, patch_col, channel]
 [B, 16, 16, 4, 4, 3]

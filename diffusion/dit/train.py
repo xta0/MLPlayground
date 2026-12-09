@@ -184,11 +184,11 @@ def train(configs, run_name, resume=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--resume", action="store_true",
-                        help="Continue from the most recent completed epoch in models/dit-full-ema.")
+                        help="Continue from the most recent completed epoch in models/dit-384-full-ema.")
     args = parser.parse_args()
     with open("dit/config.json", "r") as f:
         configs = json.load(f)
-    train(configs, run_name="dit-full-ema", resume=args.resume)
+    train(configs, run_name="dit-384-full-ema", resume=args.resume)
 
 
 if __name__ == "__main__":
