@@ -20,9 +20,9 @@ class PatchEmbeddings(nn.Module):
         )
 
     def forward(self, x):
-        x = self.conv2d(x)  # (1, 3, 64, 64) -> (1, 256, 16, 16) 
-        x = x.flatten(2)  # flatten spatial dimensions: (1, 256, 16, 16) -> (1, 256, 256)
-        x = x.transpose(1, 2)  # (1, 256, 256) -> (1, 256, 256)
+        x = self.conv2d(x)  # [B, D, grid_height, grid_width]
+        x = x.flatten(2)  # [B, D, patches]
+        x = x.transpose(1, 2)  # [B, patches, D]
         return x
 
 class PositionalEmbedding(nn.Module):
@@ -128,8 +128,8 @@ class DiT(nn.Module):
             x = dit_block(x, c)
         shift, scale = self.final_modulation(c).unsqueeze(1).chunk(2, dim=-1)
         x = self.final_norm(x) * (scale + 1) + shift 
-        x = self.output_proj(x) # [1, 256, 256] -> [1, 256, 4 * 4 * 3 = 48]
-        x = self.unpatchify(x) # [1, 256, 48] -> [ 1, 3, 64, 64]
+        x = self.output_proj(x)  # [B, patches, patch_size**2 * channels]
+        x = self.unpatchify(x)  # [B, channels, height, width]
         return x
 
     def unpatchify(self, x):
