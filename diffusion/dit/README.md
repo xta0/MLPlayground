@@ -32,7 +32,7 @@ To pause, press Ctrl+C. To continue, run `uv run python -m train --resume` from 
 
 The full CelebA training split gives 2,543 complete batches per epoch at batch size 64. The trainer runs AdamW at 0.0001 for 40 epochs. After every optimizer update, it copies the raw weights during the first 2,000 steps and then averages with EMA decay 0.9999. [Trainer](train.py)
 
-Every epoch writes `models/dit-384-p2-full-ema/ckpt.pt`. Epochs 20 and 40 also retain `step-50860.pt` and `step-101720.pt` in that directory. Each milestone produces a raw and an EMA grid of 16 images from seed 2026 in `results/dit-384-p2-full-ema/`. For a grid with real test faces above the generated samples, run
+Every epoch writes `models/dit-384-p2-full-ema/ckpt.pt`. Epochs 20 and 40 also retain `step-50860.pt` and `step-101720.pt` in that directory. Every five completed epochs, the trainer saves a raw and an EMA grid of 16 images from seed 2026 in `results/dit-384-p2-full-ema/`. For a grid with real test faces above the generated samples, run
 
 ```sh
 uv run python -m compare_samples --checkpoint models/dit-384-p2-full-ema/step-50860.pt --weights raw --split test

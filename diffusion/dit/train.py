@@ -27,7 +27,8 @@ def setup_logging(run_name):
     os.makedirs(os.path.join("results", run_name), exist_ok=True)
 
 def save_milestone(completed_epoch, global_step, latest, run_name, training_config, diffusion, model, ema_model, recover=False):
-    if completed_epoch % training_config.get("sample_every", 1) == 0:
+    sample_every = training_config.get("sample_every", 1)
+    if completed_epoch % training_config.get("checkpoint_every", sample_every) == 0:
         checkpoint_dir = latest.parent
         temporary = latest.with_suffix(".tmp")
         milestone = checkpoint_dir / f"step-{global_step}.pt"
@@ -35,6 +36,7 @@ def save_milestone(completed_epoch, global_step, latest, run_name, training_conf
         if not recover or not milestone.exists():
             shutil.copyfile(latest, temporary)
             temporary.replace(milestone)
+    if completed_epoch % sample_every == 0:
         for label, denoiser in (("raw", model), ("ema", ema_model)):
             path = Path("results") / run_name / f"step-{global_step}-{label}.png"
             if recover and path.exists():
@@ -56,7 +58,10 @@ def train(configs, run_name, resume=False):
         if not latest.is_file():
             raise FileNotFoundError(f"No completed epoch checkpoint at {latest}")
         checkpoint = torch.load(latest, map_location="cpu")
+        output_schedule = {key: configs["training"][key] for key in ("sample_every", "checkpoint_every")
+                           if key in configs["training"]}
         configs = checkpoint["config"]
+        configs["training"].update(output_schedule)
     print("Training with the following configuration:")
     print(json.dumps(configs, indent=4))
     

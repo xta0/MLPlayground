@@ -28,6 +28,7 @@
     "subset_seed": 42,
     "sample_count": 16,
     "sample_seed": 2026,
-    "sample_every": 20
+    "sample_every": 5,
+    "checkpoint_every": 20
   }
 }
